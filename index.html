@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>資本牧場 3D - 沉浸式經營</title>
+    <style>
+        :root {
+            --econ: #FFD700; --cult: #4FC3F7; --soci: #FF7043;
+            --glass: rgba(0, 0, 0, 0.7);
+        }
+
+        body { margin: 0; overflow: hidden; font-family: 'Courier New', monospace; background: #000; }
+
+        /* 3D 畫布容器 */
+        #canvas-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; }
+
+        /* UI 層：覆蓋在 3D 之上 */
+        #ui-overlay {
+            position: relative; z-index: 10; height: 100vh;
+            display: flex; flex-direction: column; pointer-events: none; /* 穿透點擊到 3D */
+        }
+
+        header { 
+            padding: 20px; text-align: center; pointer-events: auto;
+            background: linear-gradient(to bottom, rgba(0,0,0,0.8), transparent);
+        }
+
+        .rank-tag { font-size: 0.8rem; background: gold; color: #333; padding: 2px 10px; border-radius: 10px; font-weight: bold; }
+        .ranch-title { font-size: 1.2rem; color: white; margin-top: 5px; text-shadow: 2px 2px #000; }
+
+        /* 任務面板 */
+        #action-panel {
+            margin-top: auto; height: 45vh; background: var(--glass);
+            backdrop-filter: blur(10px); border-radius: 30px 30px 0 0;
+            padding: 25px; border-top: 1px solid rgba(255,255,255,0.2);
+            overflow-y: auto; pointer-events: auto; color: white;
+            margin-bottom: 80px;
+        }
+
+        .section-title { font-size: 1rem; margin-bottom: 15px; border-left: 4px solid #fff; padding-left: 10px; }
+        .task-card {
+            background: rgba(255,255,255,0.1); padding: 12px; border-radius: 10px;
+            margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;
+            border-left: 6px solid #ccc;
+        }
+        .task-card.econ { border-left-color: var(--econ); }
+        .task-card.cult { border-left-color: var(--cult); }
+        .task-card.soci { border-left-color: var(--soci); }
+
+        .btn-check { background: white; border: none; padding: 6px 12px; border-radius: 5px; font-weight: bold; cursor: pointer; }
+
+        /* 底部導航 */
+        nav {
+            position: fixed; bottom: 0; width: 100%; height: 80px;
+            background: #111; display: flex; justify-content: space-around;
+            pointer-events: auto; z-index: 20; border-top: 1px solid #333;
+        }
+        .nav-item { display: flex; flex-direction: column; align-items: center; justify-content: center; color: #666; flex: 1; cursor: pointer; }
+        .nav-item.active { color: white; }
+        .nav-icon { font-size: 1.5rem; }
+
+        input { background: rgba(255,255,255,0.1); border: 1px solid #fff; border-radius: 10px; color: white; padding: 10px; flex: 1; }
+    </style>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="canvas-container"></div>
+
+    <div id="ui-overlay">
+        <header>
+            <div class="rank-tag" id="rank-display">新手牧場主</div>
+            <div class="ranch-title" id="view-title">冒險日誌</div>
+        </header>
+
+        <div id="action-panel">
+            <div id="view-content"></div>
+        </div>
+    </div>
+
+    <nav>
+        <div class="nav-item active" onclick="switchView('home', this)"><span>📜</span><span>日誌</span></div>
+        <div class="nav-item" onclick="switchView('econ', this)"><span>💰</span><span>經濟</span></div>
+        <div class="nav-item" onclick="switchView('cult', this)"><span>📚</span><span>文化</span></div>
+        <div class="nav-item" onclick="switchView('soci', this)"><span>🤝</span><span>社會</span></div>
+    </nav>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // --- 1. 3D 初始化 ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x0a0a0a); // 深色背景更有療癒感
+        scene.fog = new THREE.Fog(0x0a0a0a, 10, 50);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(10, 12, 20);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.autoRotate = true;
+        controls.autoRotateSpeed = 0.5;
+
+        // 地面
+        const grid = new THREE.GridHelper(100, 40, 0x222222, 0x111111);
+        scene.add(grid);
+
+        const gardenGroup = new THREE.Group();
+        scene.add(gardenGroup);
+
+        const spritesData = [];
+
+        // 模擬植物貼圖生成 (如果沒有圖片，會生成彩色像素方塊)
+        function createFlowerTexture(color) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 128; canvas.height = 128;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = color;
+            ctx.fillRect(40, 20, 48, 48); // 花頭
+            ctx.fillStyle = '#4CAF50';
+            ctx.fillRect(60, 68, 8, 60); // 莖
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            return tex;
+        }
+
+        const textures = {
+            econ: createFlowerTexture('#FFD700'),
+            cult: createFlowerTexture('#4FC3F7'),
+            soci: createFlowerTexture('#FF7043')
+        };
+
+        function spawnPlant(type) {
+            const material = new THREE.SpriteMaterial({ map: textures[type], transparent: true });
+            const sprite = new THREE.Sprite(material);
+            sprite.center.set(0.5, 0);
+            
+            // 隨機散落在草地上
+            const r = Math.random() * 15;
+            const theta = Math.random() * Math.PI * 2;
+            sprite.position.set(Math.cos(theta) * r, 0, Math.sin(theta) * r);
+            sprite.scale.set(0, 0, 1); // 初始大小 0，準備做動畫
+            
+            gardenGroup.add(sprite);
+            spritesData.push({ sprite, phase: Math.random() * 5 });
+
+            // 成長動畫
+            const grow = () => {
+                if (sprite.scale.x < 2) {
+                    sprite.scale.x += 0.05;
+                    sprite.scale.y += 0.05;
+                    requestAnimationFrame(grow);
+                }
+            };
+            grow();
+        }
+
+        // --- 2. 邏輯與 UI 整合 ---
+        window.stats = {
+            econ: { val: 0, tasks: [] },
+            cult: { val: 0, tasks: [] },
+            soci: { val: 0, tasks: [] }
+        };
+
+        window.currentView = 'home';
+
+        window.switchView = function(view, el) {
+            window.currentView = view;
+            document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+            el.classList.add('active');
+            renderUI();
+        };
+
+        window.addTask = function() {
+            const input = document.getElementById('task-in');
+            if(!input.value) return;
+            window.stats[window.currentView].tasks.push({ id: Date.now(), text: input.value });
+            input.value = '';
+            renderUI();
+        };
+
+        window.doTask = function(type, id) {
+            if(!confirm("判定 A+B+C 收益成功？")) return;
+            const idx = window.stats[type].tasks.findIndex(t => t.id === id);
+            window.stats[type].tasks.splice(idx, 1);
+            window.stats[type].val += 20;
+            
+            // 核心連動：在 3D 空間種下一棵樹！
+            spawnPlant(type);
+            
+            renderUI();
+        };
+
+        function renderUI() {
+            const container = document.getElementById('view-content');
+            const title = document.getElementById('view-title');
+            
+            if (window.currentView === 'home') {
+                title.innerText = "冒險日誌";
+                let html = '<div class="section-title">今日待辦概覽</div>';
+                let hasTask = false;
+                ['econ', 'cult', 'soci'].forEach(type => {
+                    window.stats[type].tasks.forEach(t => {
+                        hasTask = true;
+                        html += `<div class="task-card ${type}"><span>${t.text}</span><button class="btn-check" onclick="doTask('${type}', ${t.id})">轉化</button></div>`;
+                    });
+                });
+                container.innerHTML = hasTask ? html : '<p style="text-align:center; opacity:0.5;">點擊下方分類，開始耕耘你的資本吧！</p>';
+            } else {
+                title.innerText = window.currentView === 'econ' ? '經濟經營' : window.currentView === 'cult' ? '文化耕耘' : '社會連結';
+                container.innerHTML = `
+                    <div style="display:flex; gap:10px; margin-bottom:20px;">
+                        <input type="text" id="task-in" placeholder="輸入收益任務...">
+                        <button onclick="addTask()" style="background:#fff; border:none; border-radius:10px; padding:0 15px; font-weight:bold;">耕耘</button>
+                    </div>
+                    <div class="section-title">分區任務清單</div>
+                    ${window.stats[window.currentView].tasks.map(t => `
+                        <div class="task-card ${window.currentView}"><span>${t.text}</span><button class="btn-check" onclick="doTask('${window.currentView}', ${t.id})">轉化</button></div>
+                    `).join('')}
+                `;
+            }
+            updateRank();
+        }
+
+        function updateRank() {
+            const total = window.stats.econ.val + window.stats.cult.val + window.stats.soci.val;
+            const rank = document.getElementById('rank-display');
+            if(total > 200) rank.innerText = "傳說中的大資本家";
+            else if(total > 100) rank.innerText = "熟練的開拓者";
+            else rank.innerText = "新手牧場主";
+        }
+
+        // 3D 動畫循環
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = performance.now() * 0.001;
+            
+            // 讓所有植物隨風擺動
+            spritesData.forEach(data => {
+                data.sprite.material.rotation = Math.sin(time * 1.5 + data.phase) * 0.1;
+            });
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // 初始化
+        renderUI();
+        animate();
+    </script>
+</body>
+</html>
